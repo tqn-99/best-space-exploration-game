@@ -1,88 +1,126 @@
-// Keyboard and mouse. One job: read the player's controls into one plain
-// object per frame, and report the one-shot presses (scan, confirm, pause)
-// exactly once. The world never touches the DOM; it only reads what this
-// returns.
-export const ACT_CONFIRM = 'confirm';
-export const ACT_PAUSE = 'pause';
-export const ACT_MUTE = 'mute';
-export const ACT_RESTART = 'restart';
+// Starfall Survey — keyboard and mouse input (written from scratch).
+//
+// Owns the live key set and turns it into a frame input the physics step
+// understands. Keys are edge-triggered where they should be (Space fires one
+// scan, Enter starts the game, R restarts), and held where they should be
+// (thrust, F, Shift). A click on the canvas sets a navigation target.
 
-const HELD_KEYS = {
-  ArrowUp: 'up', KeyW: 'up',
-  ArrowDown: 'down', KeyS: 'down',
-  ArrowLeft: 'left', KeyA: 'left',
-  ArrowRight: 'right', KeyD: 'right',
-  ShiftLeft: 'brake', ShiftRight: 'brake',
-  KeyF: 'survey',
-  Space: 'scan',
-};
-// One-shot keys live in read()/action(), not here: Space (and E) fire a scan
-// on the press, Enter/Pause/Mute/Restart are consumed as actions.
+/**
+ * Create the input state for a canvas. Returns an object with:
+ *  - keys: the live Set of pressed key codes (for debugging / staging)
+ *  - frame(): the input for one physics step
+ *  - consume(): clear the edge-triggered flags after the step read them
+ *  - click: { x, y } set by a mouse click, cleared by consume()
+ *  - enterPressed, escapePressed, restartPressed, mutePressed: edge flags
+ */
+export function createInput(canvas) {
+  const keys = new Set();
+  const input = {
+    keys,
+    click: null,
+    enterPressed: false,
+    escapePressed: false,
+    restartPressed: false,
+    mutePressed: false,
+    scanPressed: false,
+  };
 
-export function makeControls(canvas) {
-  const down = new Set();
-  const tapped = new Set();
-  let click = null;
-  let gesture = false;
+  const isThrustKey = (code) =>
+    code === 'KeyW' || code === 'KeyA' || code === 'KeyS' || code === 'KeyD'
+    || code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight';
 
   function onKeyDown(e) {
-    if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
-    if (!e.repeat) tapped.add(e.code);
-    down.add(e.code);
-    gesture = true;
+    if (isThrustKey(e.code) || e.code === 'Space' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      e.preventDefault();
+    }
+    if (e.repeat) return;
+    keys.add(e.code);
+    if (e.code === 'Space') input.scanPressed = true;
+    if (e.code === 'Enter') input.enterPressed = true;
+    if (e.code === 'Escape') input.escapePressed = true;
+    if (e.code === 'KeyR') input.restartPressed = true;
+    if (e.code === 'KeyM') input.mutePressed = true;
   }
+
   function onKeyUp(e) {
-    down.delete(e.code);
+    keys.delete(e.code);
   }
+
   function onBlur() {
-    down.clear();
+    keys.clear();
   }
-  function onPointer(e) {
+
+  function onClick(e) {
     const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-    click = { x: (e.clientX - rect.left) * scaleX, y: (e.clientY - rect.top) * scaleY };
-    gesture = true;
+    const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
+    const y = ((e.clientY - rect.top) / rect.height) * canvas.height;
+    input.click = { x, y };
   }
+
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onBlur);
-  canvas.addEventListener('pointerdown', onPointer);
+  canvas.addEventListener('click', onClick);
 
+  /** The input for one physics step. */
+  input.frame = function frame() {
+    let tx = 0;
+    let ty = 0;
+    if (keys.has('KeyA') || keys.has('ArrowLeft')) tx -= 1;
+    if (keys.has('KeyD') || keys.has('ArrowRight')) tx += 1;
+    if (keys.has('KeyW') || keys.has('ArrowUp')) ty -= 1;
+    if (keys.has('KeyS') || keys.has('ArrowDown')) ty += 1;
+    return {
+      tx,
+      ty,
+      brake: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+      scan: input.scanPressed,
+      survey: keys.has('KeyF'),
+    };
+  };
+
+  /** Clear the one-shot flags after a step has read them. */
+  input.consume = function consume() {
+    input.scanPressed = false;
+    input.enterPressed = false;
+    input.escapePressed = false;
+    input.restartPressed = false;
+    input.mutePressed = false;
+    input.click = null;
+  };
+
+  return input;
+}
+
+/**
+ * A steering helper for scripted play (the shot autopilot): given the ship
+ * and a destination, return a thrust direction that flies toward it and
+ * slows down as it arrives. Pure math, no input needed.
+ */
+export function seekSteering(ship, dest, arriveRadius = 40, maxSpeed = 320) {
+  const dx = dest.x - ship.x;
+  const dy = dest.y - ship.y;
+  const d = Math.hypot(dx, dy);
+  if (d < 4) return { tx: 0, ty: 0, brake: d < arriveRadius };
+  const speed = Math.hypot(ship.vx, ship.vy);
+  // Desired speed grows with distance, so the ship eases in instead of
+  // arriving hot and overshooting: full ahead far away, gentle up close.
+  const want = Math.min(maxSpeed, Math.max(60, d * 1.2));
+  // Desired velocity points at the target; thrust is the difference.
+  const dvx = (dx / d) * want - ship.vx;
+  const dvy = (dy / d) * want - ship.vy;
+  const dv = Math.hypot(dvx, dvy);
+  if (dv < 8) return { tx: 0, ty: 0, brake: speed > want + 40 };
+  return { tx: dvx / dv, ty: dvy / dv, brake: false };
+}
+
+/**
+ * A point offset from a body, at a fixed distance and angle, used by the
+ * autopilot to park the ship beside a planet or site.
+ */
+export function parkPoint(body, distance, angle = -Math.PI / 2) {
   return {
-    // The held controls for this frame. `scan` is a one-shot press.
-    read() {
-      return {
-        up: down.has('ArrowUp') || down.has('KeyW'),
-        down: down.has('ArrowDown') || down.has('KeyS'),
-        left: down.has('ArrowLeft') || down.has('KeyA'),
-        right: down.has('ArrowRight') || down.has('KeyD'),
-        brake: down.has('ShiftLeft') || down.has('ShiftRight'),
-        survey: down.has('KeyF'),
-        scan: tapped.has('Space') || tapped.has('KeyE'),
-      };
-    },
-    // One-shot actions, consumed when read.
-    action() {
-      if (tapped.has('Enter')) return ACT_CONFIRM;
-      if (tapped.has('Escape') || tapped.has('KeyP')) return ACT_PAUSE;
-      if (tapped.has('KeyM')) return ACT_MUTE;
-      if (tapped.has('KeyR')) return ACT_RESTART;
-      return null;
-    },
-    // The latest mouse click (canvas coordinates), consumed when read.
-    takeClick() {
-      const c = click;
-      click = null;
-      return c;
-    },
-    takeGesture() {
-      const g = gesture;
-      gesture = false;
-      return g;
-    },
-    endFrame() {
-      tapped.clear();
-    },
+    x: body.x + Math.cos(angle) * distance,
+    y: body.y + Math.sin(angle) * distance,
   };
 }

@@ -1,230 +1,209 @@
-// The sector and everything in it. One job: own the game state, build it
-// from the seed, advance it one fixed step, and decide when the mission is
-// won or lost. Movement maths lives in physics.js; drawing lives in
-// render.js.
-import { ARENA, BELT, HUES, QUEST, ROCK, VESSEL, WORLDS, HIDDEN } from './config.js';
-import { applyThrust, bounceOffWorlds, collectRock, holdSurvey, integrate } from './physics.js';
+// Starfall Survey — world data and creation (written from scratch).
+//
+// The sector: five worlds and three hidden sites in the Vela Drift, a belt of
+// nineteen asteroids in three clusters, a seeded starfield and nebula. All
+// placement comes from one seeded generator, so the same seed always builds
+// the same sector. Nothing here touches the DOM, the network, or any
+// unseeded randomness.
 
-export const EV_SURVEYED = 1;
-export const EV_SCAN = 2;
-export const EV_OVER = 4;
-export const EV_WIN = 8;
-export const EV_MINED = 16;
-export const EV_REVEALED = 32;
+/** Mission length in seconds. */
+export const MISSION_SECONDS = 240;
+/** Ore needed to win. */
+export const ORE_GOAL = 700;
+/** How many worlds and sites there are to survey. */
+export const SURVEY_TOTAL = 8;
 
-const LOG_KEEP = 9;
-
-function stamp(t) {
-  const s = Math.max(0, Math.floor(t));
-  const m = Math.floor(s / 60);
-  return `T+${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-}
-
-export function createGame(dice) {
-  const state = buildSector(dice);
-  const game = {
-    state,
-    restart() {
-      const next = buildSector(dice);
-      for (const k of Object.keys(state)) delete state[k];
-      Object.assign(state, next);
-    },
-    // Advance one fixed step. `controls` is the frame's control object;
-    // `sfx` may be null (headless runs). Returns an event bitmask.
-    advance(dt, controls, sfx) {
-      const s = state;
-      if (s.over) return 0;
-      let events = 0;
-      s.time += dt;
-      s.timeLeft = Math.max(0, QUEST.timeLimit - s.time);
-      s.frame += 1;
-
-      // --- flying: thrust, drag, brake, then move and bounce off worlds ---
-      const burning = applyThrust(s, dt, controls);
-      integrate(s, dt);
-      // Engine trail: the last positions, kept in state so staged screenshots
-      // show the same drift line a live game does. Deterministic — it is the
-      // ship's own path, never a random effect.
-      if (s.frame % 3 === 0) {
-        s.trail.push({ x: s.ship.x, y: s.ship.y });
-        if (s.trail.length > 18) s.trail.shift();
-      }
-      const hit = bounceOffWorlds(s, dt);
-      if (hit) {
-        s.particles.push(...hit.sparks);
-        if (sfx) sfx.thud();
-      }
-      if (burning && sfx) sfx.thrustTick();
-
-      // --- mining: flying through a rock collects it ---
-      const mined = collectRock(s);
-      if (mined) {
-        events |= EV_MINED;
-        s.ore += mined.ore;
-        s.score += mined.ore;
-        s.floaters.push({ x: mined.x, y: mined.y, text: `+${mined.ore} ORE`, age: 0, color: HUES.gold });
-        s.log.push({ t: stamp(s.time), text: `Mined asteroid: +${mined.ore} ORE`, kind: 'ore' });
-        if (sfx) sfx.pickup();
-      }
-
-      // --- scan: a pulse that answers — reveals hidden sites in range ---
-      if (s.scanCooldown > 0) s.scanCooldown -= dt;
-      if (controls.scan && s.scanCooldown <= 0 && s.ship.fuel >= QUEST.scanFuel) {
-        s.ship.fuel -= QUEST.scanFuel;
-        s.scanCooldown = QUEST.scanWait;
-        s.scan = { x: s.ship.x, y: s.ship.y, age: 0 };
-        events |= EV_SCAN;
-        if (sfx) sfx.scan();
-        let revealed = 0;
-        for (const site of s.sites) {
-          if (site.revealed) continue;
-          const d = Math.hypot(site.x - s.ship.x, site.y - s.ship.y);
-          if (d <= QUEST.scanReach) {
-            site.revealed = true;
-            revealed += 1;
-            s.log.push({ t: stamp(s.time), text: `Scan found: ${site.name}`, kind: 'scan' });
-          }
-        }
-        if (revealed > 0) events |= EV_REVEALED;
-      }
-      if (s.scan) {
-        s.scan.age += dt;
-        if (s.scan.age > 1.4) s.scan = null;
-      }
-
-      // --- survey: hold F near a world or a revealed site ---
-      const survey = holdSurvey(s, dt, controls);
-      if (survey && survey.done) {
-        events |= EV_SURVEYED;
-        const target = survey.target;
-        target.surveyed = true;
-        s.ore += target.ore;
-        s.ship.fuel = Math.min(QUEST.fuelMax, s.ship.fuel + (target.fuel || 0));
-        s.score += target.ore + 150;
-        s.surveyedCount += 1;
-        s.notice = { title: `DISCOVERED: ${target.name}`, sub: target.surveyText, age: 0 };
-        s.log.push({ t: stamp(s.time), text: `${target.name}: ${target.surveyText}`, kind: 'discovery' });
-        if (sfx) sfx.discovery();
-      }
-      if (s.notice) {
-        s.notice.age += dt;
-        if (s.notice.age > 3.2) s.notice = null;
-      }
-
-      // --- refuel: docked at Aurelia Prime, tanks fill on their own ---
-      // The dock log line fires once per docking, not every step, so the
-      // log stays a record of events rather than a spam of refuel ticks.
-      const home = s.planets[0];
-      const nearHome = Math.hypot(s.ship.x - home.x, s.ship.y - home.y) < home.radius + 46;
-      if (nearHome && s.ship.fuel < QUEST.fuelMax) {
-        s.ship.fuel = Math.min(QUEST.fuelMax, s.ship.fuel + QUEST.refuelPerSecond * dt);
-        if (!s.docked) {
-          s.docked = true;
-          s.log.push({ t: stamp(s.time), text: 'Docked at AURELIA PRIME — refuelling', kind: 'info' });
-        }
-      } else if (!nearHome) {
-        s.docked = false;
-      }
-
-      // --- nav target: cleared when reached ---
-      if (s.target) {
-        const d = Math.hypot(s.target.x - s.ship.x, s.target.y - s.ship.y);
-        if (d < 40) s.target = null;
-      }
-
-      // --- floaters and particles age out ---
-      for (const f of s.floaters) f.age += dt;
-      s.floaters = s.floaters.filter((f) => f.age < 1.4);
-      for (const p of s.particles) { p.age += dt; p.x += p.vx * dt; p.y += p.vy * dt; }
-      s.particles = s.particles.filter((p) => p.age < p.life);
-
-      // --- asteroid respawn ---
-      for (const a of s.asteroids) {
-        if (!a.active) {
-          a.respawn -= dt;
-          if (a.respawn <= 0) {
-            a.active = true;
-            a.x = a.homeX + dice.between(-30, 30);
-            a.y = a.homeY + dice.between(-30, 30);
-          }
-        }
-      }
-
-      // --- win / lose ---
-      const allSurveyed = s.planets.every((p) => p.surveyed) && s.sites.every((t) => t.surveyed);
-      if (allSurveyed && s.ore >= QUEST.oreGoal) {
-        s.over = 'win';
-        s.overReason = 'SECTOR SURVEYED';
-        s.score += Math.round(s.timeLeft * 2) + Math.round(s.ship.fuel);
-        events |= EV_OVER | EV_WIN;
-        if (sfx) sfx.win();
-      } else if (s.timeLeft <= 0) {
-        s.over = 'lose';
-        s.overReason = 'MISSION WINDOW CLOSED';
-        events |= EV_OVER;
-        if (sfx) sfx.lose();
-      } else if (s.ship.hull <= 0) {
-        s.over = 'lose';
-        s.overReason = 'HULL BREACH — SHIP LOST';
-        events |= EV_OVER;
-        if (sfx) sfx.lose();
-      }
-      return events;
-    },
+/** A tiny deterministic generator (mulberry32). */
+export function makeRng(seed) {
+  let a = seed >>> 0;
+  return function next() {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-  return game;
 }
 
-function buildSector(dice) {
-  // Nebula clouds and stars are built once from the seed and never move.
-  const nebula = [];
-  for (let i = 0; i < 8; i += 1) {
-    nebula.push({
-      x: dice.between(0, ARENA.playRight), y: dice.between(ARENA.playTop, ARENA.playBottom),
-      r: dice.between(180, 340), color: dice.pick(HUES.nebula), alpha: dice.between(0.16, 0.28),
-    });
-  }
-  const stars = [];
-  for (let i = 0; i < 230; i += 1) {
-    stars.push({
-      x: dice.between(0, ARENA.playRight), y: dice.between(ARENA.playTop, ARENA.playBottom),
-      r: dice.pick([0.8, 1.1, 1.5, 2.0]), tw: dice.between(0, Math.PI * 2),
-      warm: dice.roll() < 0.25,
-    });
-  }
-  const planets = WORLDS.map((p) => ({ ...p, surveyed: false, seed: dice.roll() * 1000 }));
-  const sites = HIDDEN.map((t) => ({ ...t, revealed: false, surveyed: false }));
-  const asteroids = [];
-  for (const c of BELT) {
-    for (let i = 0; i < c.count; i += 1) {
+/** A value in [min, max) from a generator. */
+function between(rng, min, max) {
+  return min + rng() * (max - min);
+}
+
+/** The five worlds of the Vela Drift. Positions and payoffs are fixed so the
+ *  sector reads the same every run; each world also carries a seed that
+ *  drives its surface detail. */
+function buildWorlds() {
+  return [
+    {
+      id: 'aurelia', name: 'AURELIA PRIME', kind: 'home',
+      x: 150, y: 420, radius: 46, ore: 30, fuel: 0,
+      colors: { deep: '#0b3d66', mid: '#1b7a6e', light: '#7fe0c3', atmo: '#4dd8ff' },
+      blurb: 'Home station — dock to refuel',
+      surveyText: 'Home beacon confirmed. Tanks open.',
+      surveyed: false, seed: 630.69,
+    },
+    {
+      id: 'kharon', name: 'KHARON', kind: 'gas',
+      x: 700, y: 200, radius: 78, ore: 150, fuel: 0,
+      colors: { deep: '#7a4a12', mid: '#d99a2b', light: '#ffd97a', atmo: '#ffb347' },
+      blurb: 'Ringed gas giant — rich ring ice',
+      surveyText: 'Ring ice assayed: +150 ORE. Richest haul yet.',
+      surveyed: false, seed: 893.68,
+    },
+    {
+      id: 'vesk', name: 'VESK-9', kind: 'ice',
+      x: 880, y: 480, radius: 52, ore: 75, fuel: 30,
+      colors: { deep: '#0e4a6e', mid: '#3fb8d8', light: '#d8f6ff', atmo: '#7fe3ff' },
+      blurb: 'Ice world — frozen water is fuel',
+      surveyText: 'Subsurface water found: +75 ORE, +30 FUEL.',
+      surveyed: false, seed: 117.77,
+    },
+    {
+      id: 'pyra', name: 'PYRA', kind: 'lava',
+      x: 420, y: 560, radius: 56, ore: 110, fuel: 0,
+      colors: { deep: '#5e0f08', mid: '#d84a1a', light: '#ffb347', atmo: '#ff6a3c' },
+      blurb: 'Lava world — thermal ore veins',
+      surveyText: 'Thermal veins mapped: +110 ORE.',
+      surveyed: false, seed: 767.25,
+    },
+    {
+      id: 'thalea', name: 'THALEA', kind: 'jungle',
+      x: 880, y: 150, radius: 48, ore: 85, fuel: 0,
+      colors: { deep: '#0d4d1a', mid: '#2fae4e', light: '#a8f0a0', atmo: '#6fe07a' },
+      blurb: 'Jungle world — biosigns detected',
+      surveyText: 'Biosigns confirmed: +85 ORE. Life out here.',
+      surveyed: false, seed: 750.47,
+    },
+  ];
+}
+
+/** The three hidden sites. They stay invisible until a scan pulse finds them. */
+function buildSites() {
+  return [
+    {
+      id: 'derelict', name: "DERELICT 'SSV MERIDIAN'",
+      x: 250, y: 300, ore: 40, fuel: 0,
+      blurb: 'A lost survey ship, adrift since 2049',
+      surveyText: "Meridian's black box recovered: +40 ORE.",
+      revealed: false, surveyed: false,
+    },
+    {
+      id: 'anomaly', name: 'VOID SIGNAL',
+      x: 900, y: 350, ore: 50, fuel: 0,
+      blurb: 'A signal that should not exist',
+      surveyText: 'Signal triangulated: +50 ORE. Nobody knows what sent it.',
+      revealed: false, surveyed: false,
+    },
+    {
+      id: 'crystal', name: 'CRYSTAL CACHE',
+      x: 600, y: 620, ore: 60, fuel: 0,
+      blurb: 'A glittering field of void crystals',
+      surveyText: 'Void crystals harvested: +60 ORE.',
+      revealed: false, surveyed: false,
+    },
+  ];
+}
+
+/** The belt: nineteen rocks in three clusters. Each rock drifts around a home
+ *  point, spins slowly, and carries a fixed ore value. */
+function buildAsteroids(rng) {
+  const clusters = [
+    { x: 290, y: 185, spread: 85, count: 7 },
+    { x: 515, y: 385, spread: 70, count: 6 },
+    { x: 730, y: 615, spread: 80, count: 6 },
+  ];
+  const rocks = [];
+  for (const c of clusters) {
+    for (let i = 0; i < c.count; i++) {
       const verts = [];
-      const n = 7;
-      for (let v = 0; v < n; v += 1) verts.push(dice.between(0.72, 1.18));
-      asteroids.push({
-        homeX: c.x + dice.between(-70, 70), homeY: c.y + dice.between(-55, 55),
-        x: 0, y: 0, radius: dice.between(ROCK.radiusMin, ROCK.radiusMax),
-        ore: dice.whole(ROCK.oreMin, ROCK.oreMax),
-        spin: dice.between(-0.6, 0.6), angle: dice.between(0, Math.PI * 2),
-        verts, active: true, respawn: 0,
+      for (let v = 0; v < 7; v++) verts.push(between(rng, 0.72, 1.16));
+      rocks.push({
+        homeX: c.x + between(rng, -c.spread, c.spread),
+        homeY: c.y + between(rng, -c.spread, c.spread),
+        x: 0, y: 0,
+        radius: between(rng, 8, 16),
+        ore: 8 + Math.floor(rng() * 11),
+        spin: between(rng, -0.5, 0.5),
+        angle: rng() * Math.PI * 2,
+        verts,
+        active: true,
+        respawn: 0,
       });
     }
   }
-  for (const a of asteroids) { a.x = a.homeX; a.y = a.homeY; }
+  for (const rock of rocks) {
+    rock.x = rock.homeX;
+    rock.y = rock.homeY;
+  }
+  return rocks;
+}
 
-  return {
+/** The backdrop: 230 stars and 8 nebula blobs, all seeded. */
+function buildSky(rng) {
+  const stars = [];
+  for (let i = 0; i < 230; i++) {
+    stars.push({
+      x: between(rng, 0, 1025),
+      y: between(rng, 55, 695),
+      r: between(rng, 0.7, 1.6),
+      tw: rng() * Math.PI * 2,
+      warm: rng() < 0.25,
+    });
+  }
+  const palette = ['#7b2fbe', '#a03d8f', '#4d2a8f', '#2a4d8f', '#8f2a6d', '#5e2a9e'];
+  const nebula = [];
+  for (let i = 0; i < 8; i++) {
+    nebula.push({
+      x: between(rng, 60, 980),
+      y: between(rng, 80, 660),
+      r: between(rng, 140, 300),
+      color: palette[i % palette.length],
+      alpha: between(rng, 0.10, 0.22),
+    });
+  }
+  return { stars, nebula };
+}
+
+/** Format seconds as mm:ss. */
+export function fmtTime(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+/** A mission-clock stamp like T+02:07. */
+export function stamp(seconds) {
+  return `T+${fmtTime(seconds)}`;
+}
+
+/** Append a line to the discovery log. */
+export function addLog(state, text, kind = 'info') {
+  state.log.push({ t: stamp(state.time), text, kind });
+}
+
+/** A fresh world for a seed. The ship starts above Aurelia Prime, nose up. */
+export function createWorld(seed = 1) {
+  const rng = makeRng(typeof seed === 'number' ? seed : 1);
+  const sky = buildSky(rng);
+  const state = {
     frame: 0,
     time: 0,
-    timeLeft: QUEST.timeLimit,
-    ship: { x: 150, y: 330, vx: 0, vy: 0, angle: -Math.PI / 2, fuel: QUEST.fuelMax, hull: QUEST.hullMax, thrusting: false },
-    planets,
-    sites,
-    asteroids,
-    nebula,
-    stars,
+    timeLeft: MISSION_SECONDS,
+    ship: {
+      x: 150, y: 330, vx: 0, vy: 0,
+      angle: -Math.PI / 2, fuel: 100, hull: 100, thrusting: false,
+    },
+    planets: buildWorlds(),
+    sites: buildSites(),
+    asteroids: buildAsteroids(rng),
+    nebula: sky.nebula,
+    stars: sky.stars,
     ore: 0,
     score: 0,
     surveyedCount: 0,
-    log: [{ t: 'T+00:00', text: 'Launched from AURELIA PRIME — survey the sector', kind: 'info' }],
+    log: [],
     scan: null,
     scanCooldown: 0,
     survey: null,
@@ -234,12 +213,11 @@ function buildSector(dice) {
     trail: [],
     target: null,
     docked: false,
+    bumpGrace: 0,
     over: null,
-    overReason: '',
+    overReason: null,
+    banner: null,
   };
-}
-
-// Keep the log short enough to read: the panel shows the newest entries.
-export function recentLog(state) {
-  return state.log.slice(-LOG_KEEP);
+  addLog(state, 'Launched from AURELIA PRIME — survey the sector', 'info');
+  return { state, rng };
 }
