@@ -27,7 +27,7 @@ Fuel is the decision: thrust burns it, Aurelia Prime refills it, and the ice wor
 
 ## Screenshots
 
-The four shots in screenshots/ are real renders of the game itself, staged by playing its own rules forward with `?shot=` (`1-survey` the cover at Kharon, `2-scan` a pulse mid-expansion, `3-discovery` a late survey at the crystal cache, `4-complete` a full scenic mission won in 2:07).
+The four shots in screenshots/ are real renders of the game itself. Shots 2 and 3 were staged by playing its own rules forward with `?shot=` (`2-scan` a pulse mid-expansion, `3-discovery` a late survey at the crystal cache). Shots 1 and 4 were re-staged in R2 by driving the game with real input: `1-survey` the cover — a scan pulse framing the ship alone in dark space (ore 305, survey 3/8, hull 100); `4-complete` a full mission won in 3:01 with hull 100 (ore 747/700, survey 8/8).
 
 ## The sector
 
