@@ -18,6 +18,33 @@ const LOG_W = 240;
 /** The HUD bar height. */
 const HUD_H = 55;
 
+/** Camera zoom limits: 1x shows the whole sector; 3x fills the frame. */
+export const ZOOM_MIN = 1;
+export const ZOOM_MAX = 3;
+export const ZOOM_STEP = 1.25;
+
+/**
+ * Where the camera looks, in world coordinates: the ship, clamped so the
+ * view never leaves the sector. At zoom 1 the focus is the sector centre,
+ * so the transform is the identity and the frame is exactly the old one.
+ */
+export function cameraFocus(state) {
+  const z = state.camera.zoom;
+  const hw = VIEW_W / (2 * z);
+  const hh = VIEW_H / (2 * z);
+  return {
+    x: clamp(state.ship.x, hw, VIEW_W - hw),
+    y: clamp(state.ship.y, hh, VIEW_H - hh),
+  };
+}
+
+/** Convert a screen (canvas) point to world coordinates under the camera. */
+export function screenToWorld(state, sx, sy) {
+  const z = state.camera.zoom;
+  const f = cameraFocus(state);
+  return { x: f.x + (sx - VIEW_W / 2) / z, y: f.y + (sy - VIEW_H / 2) / z };
+}
+
 /** Clamp a value. */
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -33,15 +60,18 @@ function clipCircle(ctx, x, y, r, draw) {
   ctx.restore();
 }
 
-/** The deep-space background: gradient, nebula blobs, twinkling stars. */
-function drawSky(ctx, state, now) {
+/** The deep-space backdrop gradient (screen space: it must fill the frame at any zoom). */
+function drawSkyBackdrop(ctx) {
   const grad = ctx.createLinearGradient(0, 0, 0, VIEW_H);
   grad.addColorStop(0, '#0a0618');
   grad.addColorStop(0.5, '#160a2e');
   grad.addColorStop(1, '#0a0618');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+}
 
+/** Nebula blobs and twinkling stars (world space: they pan and zoom with the camera). */
+function drawSkyField(ctx, state, now) {
   for (const n of state.nebula) {
     const g = ctx.createRadialGradient(n.x, n.y, 0, n.x, n.y, n.r);
     g.addColorStop(0, n.color);
@@ -268,8 +298,8 @@ function drawShip(ctx, state, now) {
   const ship = state.ship;
   // Trail: a fading line through the last positions.
   if (state.trail.length > 1) {
-    ctx.strokeStyle = 'rgba(77,216,255,0.35)';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(77,216,255,0.6)';
+    ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(state.trail[0].x, state.trail[0].y);
     for (const tp of state.trail) ctx.lineTo(tp.x, tp.y);
@@ -523,7 +553,10 @@ function wrapText(ctx, text, maxWidth) {
 
 /** The discovery log rail on the right. */
 function drawLog(ctx, state) {
-  ctx.fillStyle = 'rgba(10,16,34,0.72)';
+  // Fully opaque: at zoom the camera can push bright world content (a
+  // planet halo, a label) behind this rail, and a translucent rail would
+  // let it bleed through.
+  ctx.fillStyle = '#0a1022';
   ctx.fillRect(LOG_X, HUD_H + 5, LOG_W, VIEW_H - HUD_H - 15);
   ctx.strokeStyle = 'rgba(127,216,255,0.25)';
   ctx.lineWidth = 1;
@@ -560,7 +593,7 @@ function drawHelp(ctx) {
   ctx.textAlign = 'center';
   ctx.fillStyle = 'rgba(200,210,235,0.75)';
   ctx.font = '12px system-ui, sans-serif';
-  ctx.fillText('WASD / ARROWS — THRUST    •    SPACE — SCAN    •    HOLD F — SURVEY    •    SHIFT — BRAKE    •    CLICK — NAV TARGET    •    M — MUTE    •    ESC — PAUSE', 512, VIEW_H - 8);
+  ctx.fillText('WASD / ARROWS — THRUST    •    SPACE — SCAN    •    HOLD F — SURVEY    •    SHIFT — BRAKE    •    CLICK — NAV TARGET    •    WHEEL / Z / X — ZOOM    •    C — RESET VIEW    •    M — MUTE    •    ESC — PAUSE', 512, VIEW_H - 8);
 }
 
 /** The "PRESS F — SURVEY <name>" hint near a surveyable body. */
@@ -605,7 +638,7 @@ function drawTitle(ctx, state, now) {
   ctx.globalAlpha = 1;
   ctx.fillStyle = 'rgba(200,210,235,0.85)';
   ctx.font = '13px system-ui, sans-serif';
-  ctx.fillText('WASD / ARROWS — THRUST   •   SPACE — SCAN   •   HOLD F — SURVEY   •   SHIFT — BRAKE', 512, 478);
+  ctx.fillText('WASD / ARROWS — THRUST   •   SPACE — SCAN   •   HOLD F — SURVEY   •   SHIFT — BRAKE   •   WHEEL / Z / X — ZOOM', 512, 478);
 }
 
 /** The pause screen. */
@@ -656,7 +689,16 @@ function drawEnd(ctx, state) {
  */
 export function render(ctx, state, screen, now) {
   ctx.clearRect(0, 0, VIEW_W, VIEW_H);
-  drawSky(ctx, state, now);
+  // Screen-space backdrop, then the world through the follow camera, then
+  // the screen-space HUD/log/banner/help on top.
+  drawSkyBackdrop(ctx);
+  const z = state.camera.zoom;
+  const f = cameraFocus(state);
+  ctx.save();
+  ctx.translate(VIEW_W / 2, VIEW_H / 2);
+  ctx.scale(z, z);
+  ctx.translate(-f.x, -f.y);
+  drawSkyField(ctx, state, now);
   for (const p of state.planets) drawPlanet(ctx, p);
   for (const t of state.sites) drawSite(ctx, t, now);
   for (const rock of state.asteroids) drawAsteroid(ctx, rock);
@@ -666,6 +708,7 @@ export function render(ctx, state, screen, now) {
   drawTarget(ctx, state);
   drawEffects(ctx, state);
   drawSurveyHint(ctx, state);
+  ctx.restore();
   drawBanner(ctx, state);
   drawHud(ctx, state);
   drawLog(ctx, state);

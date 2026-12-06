@@ -217,6 +217,9 @@ export function createWorld(seed = 1) {
     over: null,
     overReason: null,
     banner: null,
+    // Follow camera: the view centres on the ship and can zoom in (wheel,
+    // Z/X keys) so the surveyor reads as a ship, not a dot.
+    camera: { zoom: 1 },
   };
   addLog(state, 'Launched from AURELIA PRIME — survey the sector', 'info');
   return { state, rng };
