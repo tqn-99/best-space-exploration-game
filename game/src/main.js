@@ -9,7 +9,7 @@
 
 import { createWorld } from './world.js';
 import { stepWorld } from './physics.js';
-import { render, VIEW_W, VIEW_H } from './render.js';
+import { render, VIEW_W, VIEW_H, ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, screenToWorld } from './render.js';
 import { createInput, seekSteering, parkPoint } from './input.js';
 
 const STEP = 1 / 60;
@@ -354,8 +354,18 @@ function frame(nowMs) {
   else if (input.escapePressed && screen === 'pause') screen = 'play';
   if (input.restartPressed && (screen === 'play' || screen === 'pause' || screen === 'over')) restart();
   if (input.mutePressed) muted = !muted;
+  // Camera zoom (wheel / Z / X / C): one step per notch or key press, so a
+  // staged zoom is exact. Applied every frame, on every screen.
+  if (input.zoomResetPressed) state.camera.zoom = ZOOM_MIN;
+  else {
+    if (input.zoomInPressed) state.camera.zoom = Math.min(ZOOM_MAX, state.camera.zoom * ZOOM_STEP);
+    if (input.zoomOutPressed) state.camera.zoom = Math.max(ZOOM_MIN, state.camera.zoom / ZOOM_STEP);
+    if (input.wheelDelta < 0) state.camera.zoom = Math.min(ZOOM_MAX, state.camera.zoom * ZOOM_STEP);
+    if (input.wheelDelta > 0) state.camera.zoom = Math.max(ZOOM_MIN, state.camera.zoom / ZOOM_STEP);
+  }
   if (input.click && screen === 'play') {
-    state.target = { x: input.click.x, y: input.click.y };
+    // A click names a screen point; the nav target lives in world space.
+    state.target = screenToWorld(state, input.click.x, input.click.y);
   }
   input.consume();
 

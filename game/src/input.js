@@ -23,6 +23,10 @@ export function createInput(canvas) {
     restartPressed: false,
     mutePressed: false,
     scanPressed: false,
+    zoomInPressed: false,
+    zoomOutPressed: false,
+    zoomResetPressed: false,
+    wheelDelta: 0,
   };
 
   const isThrustKey = (code) =>
@@ -40,6 +44,9 @@ export function createInput(canvas) {
     if (e.code === 'Escape') input.escapePressed = true;
     if (e.code === 'KeyR') input.restartPressed = true;
     if (e.code === 'KeyM') input.mutePressed = true;
+    if (e.code === 'KeyZ') input.zoomInPressed = true;
+    if (e.code === 'KeyX') input.zoomOutPressed = true;
+    if (e.code === 'KeyC') input.zoomResetPressed = true;
   }
 
   function onKeyUp(e) {
@@ -57,10 +64,19 @@ export function createInput(canvas) {
     input.click = { x, y };
   }
 
+  function onWheel(e) {
+    // Mouse-wheel zoom, centred on the ship (the follow camera): wheel up
+    // zooms in, wheel down zooms out. Accumulated and applied once per
+    // frame, so one notch is one step.
+    e.preventDefault();
+    input.wheelDelta += e.deltaY;
+  }
+
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onBlur);
   canvas.addEventListener('click', onClick);
+  canvas.addEventListener('wheel', onWheel, { passive: false });
 
   /** The input for one physics step. */
   input.frame = function frame() {
@@ -86,6 +102,10 @@ export function createInput(canvas) {
     input.escapePressed = false;
     input.restartPressed = false;
     input.mutePressed = false;
+    input.zoomInPressed = false;
+    input.zoomOutPressed = false;
+    input.zoomResetPressed = false;
+    input.wheelDelta = 0;
     input.click = null;
   };
 
