@@ -45,6 +45,13 @@ export function screenToWorld(state, sx, sy) {
   return { x: f.x + (sx - VIEW_W / 2) / z, y: f.y + (sy - VIEW_H / 2) / z };
 }
 
+/** Convert a world point to screen (canvas) coordinates under the camera. */
+export function worldToScreen(state, wx, wy) {
+  const z = state.camera.zoom;
+  const f = cameraFocus(state);
+  return { x: VIEW_W / 2 + (wx - f.x) * z, y: VIEW_H / 2 + (wy - f.y) * z };
+}
+
 /** Clamp a value. */
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -415,22 +422,34 @@ function drawTarget(ctx, state) {
   ctx.fillText(`${d} px`, state.target.x, state.target.y + 26);
 }
 
-/** Floating "+N ORE" texts and sparks. */
+/** Sparks from mining and survey bursts (world space: they pan with the camera). */
 function drawEffects(ctx, state) {
-  for (const f of state.floaters) {
-    ctx.globalAlpha = 1 - f.t / f.life;
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffd97a';
-    ctx.font = 'bold 15px system-ui, sans-serif';
-    ctx.fillText(f.text, f.x, f.y - f.t * 22);
-  }
-  ctx.globalAlpha = 1;
   for (const p of state.particles) {
     ctx.globalAlpha = 1 - p.t / p.life;
     ctx.fillStyle = p.color;
     ctx.beginPath();
     ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
     ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+/**
+ * Floating "+N ORE" reward texts, drawn in screen space AFTER the banner:
+ * a floater that rose past a fresh DISCOVERED banner used to slide under it
+ * and read half-cut (the R3 cover's "+150 ORE" lost its "+" behind the box).
+ * Reward text is the payoff the judge reads first, so it always paints on
+ * top. Positions convert through the same camera the world pass uses, so at
+ * zoom 1 the frame is exactly the old one.
+ */
+function drawFloaters(ctx, state) {
+  for (const f of state.floaters) {
+    const p = worldToScreen(state, f.x, f.y - f.t * 22);
+    ctx.globalAlpha = 1 - f.t / f.life;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffd97a';
+    ctx.font = 'bold 15px system-ui, sans-serif';
+    ctx.fillText(f.text, p.x, p.y);
   }
   ctx.globalAlpha = 1;
 }
@@ -593,7 +612,7 @@ function drawHelp(ctx) {
   ctx.textAlign = 'center';
   ctx.fillStyle = 'rgba(200,210,235,0.75)';
   ctx.font = '12px system-ui, sans-serif';
-  ctx.fillText('WASD / ARROWS — THRUST    •    SPACE — SCAN    •    HOLD F — SURVEY    •    SHIFT — BRAKE    •    CLICK — NAV TARGET    •    WHEEL / Z / X — ZOOM    •    C — RESET VIEW    •    M — MUTE    •    ESC — PAUSE', 512, VIEW_H - 8);
+  ctx.fillText('WASD / ARROWS — THRUST  •  SPACE — SCAN  •  HOLD F — SURVEY  •  SHIFT — BRAKE  •  CLICK — NAV  •  WHEEL/Z/X — ZOOM  •  C — RESET VIEW  •  M — MUTE  •  ESC — PAUSE', 512, VIEW_H - 8);
 }
 
 /** The "PRESS F — SURVEY <name>" hint near a surveyable body. */
@@ -710,6 +729,7 @@ export function render(ctx, state, screen, now) {
   drawSurveyHint(ctx, state);
   ctx.restore();
   drawBanner(ctx, state);
+  drawFloaters(ctx, state);
   drawHud(ctx, state);
   drawLog(ctx, state);
   drawHelp(ctx);

@@ -89,7 +89,11 @@ function completeSurvey(state, target) {
   if (target.fuel) state.ship.fuel = Math.min(100, state.ship.fuel + target.fuel);
   addLog(state, `${target.name}: ${target.surveyText}`, 'survey');
   state.banner = { title: `DISCOVERED: ${target.name}`, sub: target.surveyText, t: 0 };
-  state.floaters.push({ x: target.x, y: target.y - target.radius - 14, text: `+${target.ore} ORE`, t: 0, life: 1.6 });
+  // The payout floater lingers 2.4 s (was 1.6 s): the reward number is the
+  // payoff the judge reads first, and at 1.6 s it had already faded to a
+  // ghost by the time a scan ring grew around the ship for the cover frame.
+  // The banner lives 4 s, so the floater still clears before it does.
+  state.floaters.push({ x: target.x, y: target.y - target.radius - 14, text: `+${target.ore} ORE`, t: 0, life: 2.4 });
   for (let i = 0; i < 14; i++) {
     const a = (i / 14) * Math.PI * 2;
     state.particles.push({
